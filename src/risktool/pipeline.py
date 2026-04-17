@@ -11,6 +11,7 @@ from pathlib import Path
 
 from risktool.analysis.blast_radius import BlastRadius, BlastResult
 from risktool.analysis.risk_scorer import RiskScorer, ScoredNode
+from risktool.analysis.test_shield import compute_shield
 from risktool.config import Config
 from risktool.council.agents import (
     ContractGuardian,
@@ -50,6 +51,10 @@ def run(repo_path: Path, base: str, head: str, cfg: Config) -> AnalysisResult:
     if layered.graph.number_of_nodes() == 0:
         warnings.append("graph is empty — no Python files found under repo root")
 
+    shield = compute_shield(layered, max_depth=cfg.max_depth)
+    for node_id, value in shield.items():
+        layered.graph.nodes[node_id]["test_shield"] = value
+
     seed_ids, unmatched = _resolve_seeds(changed, layered)
     if unmatched:
         warnings.append(
@@ -60,7 +65,9 @@ def run(repo_path: Path, base: str, head: str, cfg: Config) -> AnalysisResult:
     blast = BlastRadius(layered, strategy=cfg.propagation, max_depth=cfg.max_depth).compute(seed_ids)
     scored = RiskScorer(layered, cfg.weights).score(blast)
 
-    council = _run_council(cfg, blast, scored) if cfg.council.enabled else None
+    council = (
+        _run_council(cfg, blast, scored, seed_ids, layered) if cfg.council.enabled else None
+    )
 
     return AnalysisResult(
         changed=changed,
@@ -120,7 +127,13 @@ def _resolve_seeds(
     return sorted(seeds), unmatched
 
 
-def _run_council(cfg: Config, blast: BlastResult, scored: list[ScoredNode]) -> CouncilReport:
+def _run_council(
+    cfg: Config,
+    blast: BlastResult,
+    scored: list[ScoredNode],
+    seed_ids: list[str],
+    layered: LayeredGraph,
+) -> CouncilReport:
     registry: list[tuple[str, Agent]] = [
         ("dependency_analyst", DependencyAnalyst()),
         ("contract_guardian", ContractGuardian()),
@@ -130,9 +143,15 @@ def _run_council(cfg: Config, blast: BlastResult, scored: list[ScoredNode]) -> C
         ("performance_observer", PerformanceObserver()),
         ("red_team", RedTeam()),
     ]
+    changed_shields = [
+        float(layered.graph.nodes[s].get("test_shield", 0.0))
+        for s in seed_ids
+        if layered.graph.nodes[s].get("kind") in {"function", "method"}
+    ]
     ctx = {
         "blast": {"seeds": blast.seeds, "reached": list(blast.reached)},
         "scored_top": [s.node_id for s in scored[: cfg.top_n]],
+        "changed_shields": changed_shields,
     }
     verdicts: list[Verdict] = []
     for key, agent in registry:

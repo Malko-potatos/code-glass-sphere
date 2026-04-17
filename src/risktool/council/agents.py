@@ -58,8 +58,25 @@ class TestAuditor:
     name: str = "test_auditor"
 
     def review(self, context: dict[str, Any]) -> Verdict:
-        # TODO: map changed symbols to test files via import graph + coverage.
-        return Verdict(agent=self.name, severity=0.0, summary="test coverage check pending")
+        shields: list[float] = context.get("changed_shields") or []
+        if not shields:
+            return Verdict(
+                agent=self.name,
+                severity=0.5,
+                summary="no changed symbols mapped to the call graph — coverage unknown",
+            )
+        uncovered = sum(1 for s in shields if s <= 0.0)
+        mean = sum(shields) / len(shields)
+        # severity rises as average shield falls; uncovered symbols push harder
+        severity = min(1.0, (1.0 - mean) * 0.7 + (uncovered / len(shields)) * 0.3)
+        return Verdict(
+            agent=self.name,
+            severity=severity,
+            summary=(
+                f"{uncovered}/{len(shields)} changed symbols have no reaching tests "
+                f"(mean shield {mean:.2f})"
+            ),
+        )
 
 
 @dataclass

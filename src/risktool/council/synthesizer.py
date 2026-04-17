@@ -43,5 +43,5 @@ class Synthesizer:
     def _rule_narrative(verdicts: list[Verdict], overall: float, disagreement: float) -> str:
         lines = [f"Overall severity: {overall:.2f} (disagreement: {disagreement:.2f})"]
         for v in sorted(verdicts, key=lambda x: x.severity, reverse=True):
-            lines.append(f"  - [{v.agent}] {v.severity:.2f} — {v.summary}")
+            lines.append(f"  - ({v.agent}) {v.severity:.2f} — {v.summary}")
         return "\n".join(lines)

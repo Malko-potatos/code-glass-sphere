@@ -269,17 +269,33 @@ def _dotted(node: Node) -> str:
 
 
 def _module_name(file: Path, repo_root: Path) -> str:
-    """Best-effort `pkg.sub.module` name derived from filesystem layout."""
+    """Best-effort ``pkg.sub.module`` name derived from filesystem layout.
+
+    If the file participates in a Python package (``__init__.py`` chain), use
+    that chain. Otherwise fall back to the full repo-relative path — pytest
+    layouts typically omit ``__init__.py`` under ``tests/`` and we still need
+    unique qualnames across sibling test directories.
+    """
     rel = file.relative_to(repo_root)
     parts = [rel.stem]
     parent = file.parent
+    had_init = False
     while parent != repo_root and parent.parent != parent:
         if (parent / "__init__.py").exists():
             parts.append(parent.name)
             parent = parent.parent
+            had_init = True
         else:
             break
-    return ".".join(reversed(parts))
+    if had_init:
+        return ".".join(reversed(parts))
+    # No package chain — use the full relative path so test files that share
+    # a basename across directories don't collide.
+    rel_parts = list(rel.with_suffix("").parts)
+    # Drop a leading "src" convention if present (mirrors diff parser).
+    if rel_parts and rel_parts[0] == "src":
+        rel_parts = rel_parts[1:]
+    return ".".join(rel_parts)
 
 
 _IGNORED_DIRS = {
