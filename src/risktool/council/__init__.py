@@ -8,4 +8,4 @@ between agents is surfaced as a risk signal in its own right.
 from risktool.council.base import Agent, Verdict
 from risktool.council.synthesizer import Synthesizer
 
-__all__ = ["Agent", "Verdict", "Synthesizer"]
+__all__ = ["Agent", "Synthesizer", "Verdict"]

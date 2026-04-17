@@ -1,9 +1,7 @@
 """End-to-end orchestration: diff → graph → blast → score → council → report.
 
 The pipeline is deliberately linear and side-effect free so it can also be
-driven from tests or a future library API. Any stub that still raises
-``NotImplementedError`` is caught at the CLI layer and surfaced as a warning
-so users get a usable skeleton today.
+driven from tests or a future library API.
 """
 
 from __future__ import annotations
@@ -44,15 +42,21 @@ def run(repo_path: Path, base: str, head: str, cfg: Config) -> AnalysisResult:
 
     try:
         changed = DiffParser(repo_path, base, head).changed_symbols()
-    except NotImplementedError as err:
-        warnings.append(f"diff parser not wired yet: {err}")
+    except Exception as err:  # broad: PyDriller surfaces many git-level errors
+        warnings.append(f"diff parser failed ({type(err).__name__}): {err}")
         changed = []
 
     layered = GraphBuilder(repo_path, cfg).build()
     if layered.graph.number_of_nodes() == 0:
-        warnings.append("graph is empty — call-graph / co-change extractors are stubs")
+        warnings.append("graph is empty — no Python files found under repo root")
 
-    seed_ids = [c.qualname for c in changed]
+    seed_ids, unmatched = _resolve_seeds(changed, layered)
+    if unmatched:
+        warnings.append(
+            f"{unmatched}/{len(changed)} changed symbols could not be mapped to "
+            "call-graph nodes (seeded at file level instead)"
+        )
+
     blast = BlastRadius(layered, strategy=cfg.propagation, max_depth=cfg.max_depth).compute(seed_ids)
     scored = RiskScorer(layered, cfg.weights).score(blast)
 
@@ -66,6 +70,54 @@ def run(repo_path: Path, base: str, head: str, cfg: Config) -> AnalysisResult:
         council=council,
         warnings=warnings,
     )
+
+
+def _resolve_seeds(
+    changed: list[ChangedSymbol], layered: LayeredGraph
+) -> tuple[list[str], int]:
+    """Map ``ChangedSymbol`` records to graph node IDs.
+
+    Resolution precedence, per changed method:
+      1. exact line-range overlap with a function/method node in the same file
+      2. basename match within the same file (e.g. ``compute``)
+      3. fall back to the file node
+
+    The returned ``unmatched`` count is the number of symbols that could
+    only be resolved at the file level — useful for a warning.
+    """
+    seeds: set[str] = set()
+    unmatched = 0
+    for c in changed:
+        file_node = f"file:{c.file}"
+        if file_node in layered.graph:
+            seeds.add(file_node)
+
+        candidates: list[str] = layered.nodes_by_file.get(c.file, [])
+        matched: str | None = None
+        for node in candidates:
+            attrs = layered.graph.nodes[node]
+            if attrs.get("kind") not in {"function", "method"}:
+                continue
+            ln = int(attrs.get("lineno") or 0)
+            en = int(attrs.get("endlineno") or 0)
+            if c.start_line and ln <= c.start_line <= en:
+                matched = node
+                break
+        if matched is None:
+            basename_hits = [
+                n
+                for n in candidates
+                if layered.graph.nodes[n].get("kind") in {"function", "method"}
+                and n.rsplit(".", 1)[-1] == c.name
+            ]
+            if len(basename_hits) == 1:
+                matched = basename_hits[0]
+
+        if matched is not None:
+            seeds.add(matched)
+        else:
+            unmatched += 1
+    return sorted(seeds), unmatched
 
 
 def _run_council(cfg: Config, blast: BlastResult, scored: list[ScoredNode]) -> CouncilReport:
